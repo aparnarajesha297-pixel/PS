@@ -68,12 +68,18 @@ def main():
             "t0": t_load, "saturation_rps": 100, "base_frac": 0.6, "peak_frac": 0.9,
             "period_s": 300, "burst_start_s": 120, "rise_s": 10, "hold_s": 60,
             "duration_s": 1020}))
-        hot = 0.85 if k_run == 0 else 0.0                         # one run trips the load-CPU rule
+        # Run 1: sustained 85% CPU -> dropped (mean rule).
+        # Run 2: one 95% spike, otherwise ~30% -> kept (the peak does not drop runs).
         with open(d / "load_cpu.csv", "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["ts", "cpu_frac"])
             for k in range(1, 103):
-                w.writerow([t_load + 10 * k, round(max(hot, 0.3 + 0.05 * rng.random()), 4)])
+                v = 0.3 + 0.05 * rng.random()
+                if k_run == 0:
+                    v = 0.85
+                elif k_run == 1 and k == 50:
+                    v = 0.95
+                w.writerow([t_load + 10 * k, round(v, 4)])
         (d / "clock.json").write_text(json.dumps(
             {"edge_offset_s": rng.normal(0, 2e-4), "load_offset_s": rng.normal(0, 2e-4)}))
         if mode != "baseline":

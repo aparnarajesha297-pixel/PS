@@ -11,8 +11,9 @@ Writes to --out:
   fig_overhead.pdf / .png    monitoring CPU share vs interval
 
 Runs are dropped (and listed in decision.txt) when CPU steal exceeds
---max-steal (default 2%) or when any 10 s sample of the load generator's own
-CPU in the measured window exceeds --max-load-cpu (default 70% of one core).
+--max-steal (default 2%) or when the load generator's own CPU, averaged over
+the measured window, exceeds --max-load-cpu (default 70% of one core). The
+peak 10 s sample is reported as load_cpu_peak but does not drop runs.
 
 The decision rule and both figures use analytics-on runs only (plus the
 baseline). The analytics-off runs are reported in a separate section.
@@ -164,12 +165,17 @@ def reaction_lag(d, t0, t1):
     return (float(np.median(lags)) if lags else np.nan), unreached
 
 
-def load_cpu_max(path, t0, t1):
+def load_cpu(path, t0, t1):
+    """Mean and peak Locust CPU (1.0 = one core) over the measured window.
+    Each row covers the 10 s before its timestamp, so rows ending in (t0+10, t1]
+    lie inside the window."""
     if not path.exists():
-        return np.nan
+        return np.nan, np.nan
     c = pd.read_csv(path)
-    c = c[(c.ts >= t0) & (c.ts <= t1 + 10)]
-    return float(c.cpu_frac.max()) if len(c) else np.nan
+    c = c[(c.ts > t0 + 10) & (c.ts <= t1)]
+    if not len(c):
+        return np.nan, np.nan
+    return float(c.cpu_frac.mean()), float(c.cpu_frac.max())
 
 
 def clock_skew_ms(d):
@@ -191,6 +197,7 @@ def load_run(d, sla_ms):
     stale, eff_stale, changes = controller_stats(d / "autoscaler.jsonl", t0, t1)
     lag, unreached = reaction_lag(d, t0, t1)
     hk = _json(d / "housekeeping.json").get("observed_refresh_s")
+    lc_mean, lc_peak = load_cpu(d / "load_cpu.csv", t0, t1)
     return {
         **{k: meta[k] for k in ("run_id", "interval_s", "mode", "rep")},
         "analytics": int(meta.get("analytics", 0 if meta["mode"] == "baseline" else 1)),
@@ -206,7 +213,8 @@ def load_run(d, sla_ms):
         "monitoring_mem_peak_mb": mem_peak_mb(cg1, "monitoring/"),
         "control_mem_peak_mb": mem_peak_mb(cg1, "control/"),
         "steal_frac": steal_frac(cg0, cg1),
-        "load_cpu_max": load_cpu_max(d / "load_cpu.csv", t0, t1),
+        "load_cpu_mean": lc_mean,
+        "load_cpu_peak": lc_peak,
         "clock_skew_ms": clock_skew_ms(d),
         "hk_observed_s": hk if hk is not None else np.nan,
         "staleness_s": stale,
@@ -345,7 +353,7 @@ def main():
     ap.add_argument("--out", default="report")
     ap.add_argument("--max-steal", type=float, default=0.02)
     ap.add_argument("--max-load-cpu", type=float, default=0.70,
-                    help="drop runs where any measured 10 s sample of Locust CPU exceeds this")
+                    help="drop runs where Locust CPU, averaged over the measured window, exceeds this")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(exist_ok=True)
@@ -356,7 +364,7 @@ def main():
     failed = sorted(d.name for d in Path(a.results).iterdir()
                     if (d / "failed").exists() and not (d / "done").exists())
     steal_bad = runs.steal_frac > a.max_steal
-    load_bad = runs.load_cpu_max > a.max_load_cpu
+    load_bad = runs.load_cpu_mean > a.max_load_cpu
     dropped_steal, dropped_load = runs[steal_bad], runs[load_bad & ~steal_bad]
     all_runs = runs.drop(columns="block_rates")
     runs = runs[~(steal_bad | load_bad)]
@@ -372,7 +380,7 @@ def main():
         extra.append(f"Dropped {len(dropped_steal)} run(s) for CPU steal > {a.max_steal:.0%}: "
                      + ", ".join(dropped_steal.run_id))
     if len(dropped_load):
-        extra.append(f"Dropped {len(dropped_load)} run(s) for load generator CPU > "
+        extra.append(f"Dropped {len(dropped_load)} run(s) for mean load generator CPU > "
                      f"{a.max_load_cpu:.0%}: " + ", ".join(dropped_load.run_id))
     if failed:
         extra.append(f"Not analysed, marked failed by the sweep: {', '.join(failed)}")

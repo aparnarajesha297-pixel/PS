@@ -17,6 +17,7 @@ Two side files are written next to REQ_LOG (same name, different suffix):
                      so the analysis knows exactly when each burst began
   <name>_cpu.csv     this Locust process's CPU use, one row per 10 s, for the
                      "load generator above 70% CPU" discard rule
+                     (applied to the mean over the measured window)
 
 Run headless from the load VM, for example:
   SATURATION_RPS=120 REQ_LOG=req.csv locust -f locustfile.py --headless \

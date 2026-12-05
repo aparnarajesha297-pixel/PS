@@ -159,8 +159,9 @@ received.
   - scaling reaction lag (Locust logs its own start and burst schedule in
     `shape.json`; a Kubernetes API watch logs replica changes in
     `replicas.log`; neither touches Prometheus)
-  - Locust CPU per 10 s (`load_cpu.csv`); runs above 70% of a core in the
-    measured window are dropped (`--max-load-cpu`)
+  - Locust CPU per 10 s (`load_cpu.csv`); runs whose mean over the measured
+    window is above 70% of one core are dropped (`--max-load-cpu`). The peak
+    10 s value is reported as `load_cpu_peak` but drops nothing.
   - chrony offset on both machines per run (`clock.json`)
   - memory.peak of monitoring and control pods (now in `runs.csv`)
   - effective staleness (sample age + half the rate() window) and the number
