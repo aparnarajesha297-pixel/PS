@@ -1,0 +1,64 @@
+# SLA controller. Kept in its own namespace so its CPU is reported apart from monitoring.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: control
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: autoscaler
+  namespace: control
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scaler
+  namespace: boutique
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scaler
+  namespace: boutique
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scaler
+subjects:
+  - kind: ServiceAccount
+    name: autoscaler
+    namespace: control
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: autoscaler
+  namespace: control
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: autoscaler}
+  template:
+    metadata:
+      labels: {app: autoscaler}
+    spec:
+      serviceAccountName: autoscaler
+      containers:
+        - name: autoscaler
+          image: obj3-controller:latest
+          imagePullPolicy: Never
+          command: ["python", "/app/autoscaler.py"]
+          env:
+            - {name: PROM_URL, value: "http://prometheus.monitoring:9090"}
+            - {name: INTERVAL, value: "${INTERVAL}"}
+            - {name: TARGET_UTIL, value: "0.6"}
+            - {name: MIN_REPLICAS, value: "1"}
+            - {name: MAX_REPLICAS, value: "6"}
+            - {name: NAMESPACE, value: "boutique"}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}

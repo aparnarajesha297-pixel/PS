@@ -1,0 +1,164 @@
+# Monitoring stack for the edge node. ${INTERVAL} is substituted by run_sweep.sh (envsubst).
+# Everything here lives in namespace "monitoring" so its CPU can be read from cgroups as one group.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-obj3
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/metrics", "nodes/proxy", "pods", "endpoints", "services"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-obj3
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus-obj3
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: ${INTERVAL}s
+      scrape_timeout: ${TIMEOUT}s
+      evaluation_interval: ${INTERVAL}s
+    scrape_configs:
+      - job_name: kubelet-cadvisor
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        tls_config:
+          insecure_skip_verify: true
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+      - job_name: node-exporter
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [monitoring]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            regex: node-exporter
+            action: keep
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.53.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=2h
+          ports:
+            - containerPort: 9090
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            # No limit on purpose: monitoring competes freely with the services.
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus}
+            - {name: data, mountPath: /prometheus}
+      volumes:
+        - name: config
+          configMap: {name: prometheus-config}
+        - name: data
+          emptyDir: {}   # wiped on every redeploy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  selector: {app: prometheus}
+  ports:
+    - port: 9090
+      targetPort: 9090
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: monitoring
+spec:
+  selector:
+    matchLabels: {app: node-exporter}
+  template:
+    metadata:
+      labels: {app: node-exporter}
+    spec:
+      hostPID: true
+      containers:
+        - name: node-exporter
+          image: prom/node-exporter:v1.8.1
+          args: ["--path.rootfs=/host"]
+          ports:
+            - containerPort: 9100
+          volumeMounts:
+            - {name: root, mountPath: /host, readOnly: true}
+      volumes:
+        - name: root
+          hostPath: {path: /}
+---
+# Analytics consumer: stand-in for the big data analytics layer.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics
+  namespace: monitoring
+spec:
+  replicas: ${ANALYTICS_REPLICAS}
+  selector:
+    matchLabels: {app: analytics}
+  template:
+    metadata:
+      labels: {app: analytics}
+    spec:
+      containers:
+        - name: analytics
+          image: obj3-controller:latest
+          imagePullPolicy: Never
+          command: ["python", "/app/analytics.py"]
+          env:
+            - {name: PROM_URL, value: "http://prometheus.monitoring:9090"}
+            - {name: INTERVAL, value: "${INTERVAL}"}
+            - {name: HISTORY_SECONDS, value: "600"}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
