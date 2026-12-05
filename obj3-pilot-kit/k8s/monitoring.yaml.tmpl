@@ -90,7 +90,7 @@ spec:
           ports:
             - containerPort: 9090
           resources:
-            requests: {cpu: 100m, memory: 256Mi}
+            requests: {cpu: 20m, memory: 256Mi}   # all CPU requests in the kit are upstream / 5
             # No limit on purpose: monitoring competes freely with the services.
           volumeMounts:
             - {name: config, mountPath: /etc/prometheus}
@@ -160,5 +160,7 @@ spec:
             - {name: PROM_URL, value: "http://prometheus.monitoring:9090"}
             - {name: INTERVAL, value: "${INTERVAL}"}
             - {name: HISTORY_SECONDS, value: "600"}
+            - {name: GRID_POINTS, value: "5"}      # 5 x 5 Holt grid per series
+            - {name: HORIZON_STEPS, value: "6"}
           resources:
-            requests: {cpu: 100m, memory: 128Mi}
+            requests: {cpu: 20m, memory: 128Mi}

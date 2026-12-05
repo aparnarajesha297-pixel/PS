@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Shared helpers for run_sweep.sh and calibrate.sh. Source, do not run.
 KIT="${KIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-HK_FILE=/etc/rancher/k3s/config.yaml.d/obj3-housekeeping.yaml
+HK_FILE="${HK_FILE:-/etc/rancher/k3s/config.yaml.d/obj3-housekeeping.yaml}"
 REMOTE_DIR="${REMOTE_DIR:-obj3-load}"
 LOCUST_BIN="${LOCUST_BIN:-locust-venv/bin/locust}"   # relative to the load VM home
 
@@ -41,4 +41,50 @@ run_load() {  # $1 = log name on load VM, rest = extra env assignments; blocks u
   case "$bin" in /*) ;; *) bin="../$bin" ;; esac   # relative paths are from the load user's home
   ssh -n "$LOAD_HOST" "cd $REMOTE_DIR && env $* REQ_LOG=$log \
       $bin -f locustfile.py --headless -H http://$EDGE_IP --only-summary"
+}
+
+start_replica_watch() {  # $1 = output file; prints the watcher PID
+  # Event-driven API watch (no polling, no Prometheus): one line per deployment
+  # change, "<epoch> <name> <readyReplicas> <spec.replicas>". Ground truth for
+  # the scaling reaction lag. Runs in every mode so its cost is the same everywhere.
+  local out="$1"
+  ( kubectl get deploy -n boutique -w \
+      -o jsonpath='{.metadata.name} {.status.readyReplicas} {.spec.replicas}{"\n"}' </dev/null \
+    | while IFS= read -r line; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done ) > "$out" 2>&1 &
+  echo $!
+}
+
+clock_offsets() {  # prints JSON with chrony "System time" offset (s) on edge and load VM
+  local e l
+  e=$(chronyc -c tracking 2>/dev/null | awk -F, '{print $5}' || true)
+  l=$(ssh -n "$LOAD_HOST" "chronyc -c tracking 2>/dev/null" | awk -F, '{print $5}' || true)
+  echo "{\"edge_offset_s\": ${e:-null}, \"load_offset_s\": ${l:-null}}"
+}
+
+check_housekeeping() {  # prints the observed cAdvisor refresh period (s) of boutique containers
+  # Reads kubelet /metrics/cadvisor 7 times, 1 s apart, and counts how often the
+  # sample timestamps of busy boutique containers change. Run under load: cAdvisor
+  # backs off on idle containers (dynamic housekeeping, max 15 s).
+  local node
+  node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+  python3 - "$node" <<'PY'
+import re, statistics, subprocess, sys, time
+node = sys.argv[1]
+seen = {}
+for _ in range(7):
+    raw = subprocess.run(["kubectl", "get", "--raw",
+                          f"/api/v1/nodes/{node}/proxy/metrics/cadvisor"],
+                         capture_output=True, text=True, check=True).stdout
+    for ln in raw.splitlines():
+        if ln.startswith("container_cpu_usage_seconds_total{") and 'namespace="boutique"' in ln:
+            key, _, rest = ln.partition("} ")
+            parts = rest.split()
+            if len(parts) == 2:
+                seen.setdefault(key, set()).add(int(parts[1]))
+    time.sleep(1)
+periods = [(max(ts) - min(ts)) / 1000 / (len(ts) - 1) for ts in seen.values() if len(ts) > 1]
+stuck = sum(1 for ts in seen.values() if len(ts) <= 1)
+med = statistics.median(periods) if periods else float("nan")
+print(f'{{"observed_refresh_s": {med if periods else "null"}, "series": {len(seen)}, "unchanged_series": {stuck}}}')
+PY
 }

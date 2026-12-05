@@ -7,6 +7,12 @@ as the interval shrinks: more points per series and more cycles per minute,
 which is exactly the cost the pilot is trying to expose.
 
 Pure numpy, so the cost is predictable and the image stays small.
+
+The cost knobs (HISTORY_SECONDS, GRID_POINTS, HORIZON_STEPS) are env vars and
+are echoed in every log line, so the paper can state exactly what was run.
+Measured on one core: about 0.2 to 0.5 cores at a 1 s interval (12 to 30 pods),
+about 0.01 cores at 5 s, near zero at 10 s and above. Cost scales roughly with
+1/interval^2 (more points per series AND more cycles per second).
 """
 import json
 import os
@@ -21,7 +27,8 @@ INTERVAL = float(os.environ.get("INTERVAL", "10"))
 HISTORY = float(os.environ.get("HISTORY_SECONDS", "600"))
 HORIZON = int(os.environ.get("HORIZON_STEPS", "6"))
 NS = os.environ.get("NAMESPACE", "boutique")
-GRID = np.linspace(0.1, 0.9, 5)
+GRID_POINTS = int(os.environ.get("GRID_POINTS", "5"))
+GRID = np.linspace(0.1, 0.9, GRID_POINTS)
 WINDOW = int(max(4 * INTERVAL, 4.0))
 
 QUERIES = [
@@ -69,7 +76,9 @@ def main():
                     n_series += 1
                     n_points += len(y)
             print(json.dumps({"t": t0, "series": n_series, "points": n_points,
-                              "cycle_s": round(time.time() - t0, 4)}), flush=True)
+                              "cycle_s": round(time.time() - t0, 4),
+                              "history_s": HISTORY, "grid_points": GRID_POINTS,
+                              "horizon_steps": HORIZON}), flush=True)
         except Exception as e:
             print(json.dumps({"t": t0, "error": repr(e)}), file=sys.stderr, flush=True)
         time.sleep(max(0.0, INTERVAL - (time.time() - t0)))

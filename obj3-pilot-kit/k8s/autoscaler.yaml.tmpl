@@ -60,5 +60,6 @@ spec:
             - {name: MIN_REPLICAS, value: "1"}
             - {name: MAX_REPLICAS, value: "6"}
             - {name: NAMESPACE, value: "boutique"}
+            - {name: DOWNSCALE_STABILIZE_S, value: "60"}   # fixed in seconds at every interval
           resources:
-            requests: {cpu: 50m, memory: 64Mi}
+            requests: {cpu: 10m, memory: 64Mi}

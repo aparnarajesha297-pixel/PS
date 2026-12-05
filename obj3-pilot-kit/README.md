@@ -1,8 +1,13 @@
 # Objective 3 pilot kit: does more monitoring hurt the SLA on an edge node?
 
-This kit runs the 45-run pilot described in the protocol doc. It sweeps the
+This kit runs the pilot described in the protocol doc. It sweeps the
 monitoring interval (1 to 60 s) on a single k3s edge node, with and without an
 autoscaler in the loop, and applies the pre-registered decision rule.
+
+The default plan has 54 runs: the protocol's 45, plus 9 fixed-replica runs with
+the analytics consumer off (1, 5 and 60 s, 3 reps each). See "Changes after
+review" at the end. `python scripts/make_plan.py --analytics-off ""` restores
+the original 45-run plan.
 
 ## Layout
 
@@ -32,9 +37,9 @@ cd obj3-pilot-kit/aws
 ./launch.sh          # ~5 min: key pair, security group, two VMs, writes obj3.env
 ./setup.sh           # ~10 min: k3s, controller image, Locust, edge->load ssh
 ./calibrate.sh       # ~45 min: saturation and SLA target -> calibration.json
-./start_sweep.sh     # starts the 45 runs in tmux (~15 h); laptop can disconnect
-./status.sh          # any time: finished runs / 45
-./fetch_results.sh   # after 45/45: analysis + results copied to aws/pilot_output
+./start_sweep.sh     # starts the 54 runs in tmux (~18 h); laptop can disconnect
+./status.sh          # any time: finished runs / plan total, failed runs
+./fetch_results.sh   # when all are done: analysis + results copied to aws/pilot_output
 ./teardown.sh        # deletes VMs, disks, key, security group: billing stops
 ```
 
@@ -55,7 +60,9 @@ The manual steps below are the same thing by hand, for other machines.
 ## 2. Edge VM setup (as root)
 
 ```bash
-curl -sfL https://get.k3s.io | sh -
+# Traefik must go: it takes host port 80, which frontend-external needs.
+# metrics-server must go: it scrapes the kubelet in every condition, baseline included.
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable traefik --disable metrics-server" sh -
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 apt-get install -y gettext-base docker.io      # envsubst; docker only to build the image
 cd controller && docker build -t obj3-controller:latest . \
@@ -81,8 +88,9 @@ export LOAD_HOST=user@load-vm EDGE_IP=<edge ip> SATURATION_RPS=<from step 3>
 cd scripts && PLAN=plan.csv OUT=../results ./run_sweep.sh
 ```
 
-About 45 runs x 20 min = 15 h. The script skips finished runs, so it can be
-restarted after an interruption.
+About 54 runs x 20 min = 18 h. A run that fails is marked `failed` and the
+sweep moves on. Rerun the script afterwards: it skips finished runs and
+retries failed ones.
 
 ## 5. Analyse
 
@@ -117,3 +125,51 @@ python analyze.py --results /tmp/fake --sla-ms 300 --out /tmp/fake_report
 - The code was syntax-checked and the analysis was dry-run on synthetic data.
   The cluster scripts have not yet been run on a real k3s node, so expect
   small fixes on the first run.
+
+## Changes after review (before any data)
+
+All made before the first real run, so the pre-registered thresholds are
+untouched. Each one is in the git history as its own diff against the kit as
+received.
+
+- **k3s without Traefik and metrics-server.** Traefik held host port 80, so
+  `frontend-external` could not bind and every Locust request would have hit a
+  404; calibration would have stopped at "no stable step found".
+  metrics-server scraped the kubelet every 15 s in every condition, the
+  no-monitoring baseline included.
+- **All CPU requests divided by 5** (Online Boutique, Prometheus, analytics,
+  autoscaler). At upstream requests only about 2.9 replicas per service fit on
+  4 vCPU, so calibration at 6 replicas would have left half the pods Pending.
+  Dividing every request by the same factor keeps each pod's relative
+  cpu.weight as before. Limits are unchanged. Memory requests at 6 replicas
+  per service come to about 6.0 GiB, which fits in 8 GB but not by much.
+- **Autoscaler: ready replicas and scale-down stabilisation.** Utilisation is
+  now computed over ready replicas (Pending or starting pods no longer count).
+  Scale-up is immediate; scale-down uses the highest recommendation of the last
+  60 s (`DOWNSCALE_STABILIZE_S`, the stock HPA rule) and never happens during a
+  rollout. The window is in seconds, so it is the same at every interval;
+  without it, replica churn at 1 to 2 s could produce a U-shape on its own.
+  At intervals of 60 s the window holds only the current decision.
+- **Analytics-off arm** (see top). The analytics consumer costs about 0.2 to 0.5
+  cores at 1 s and almost nothing at 5 s and above, and its size is set by
+  `HISTORY_SECONDS`, `GRID_POINTS` and `HORIZON_STEPS`, now env vars logged in
+  every analytics line. The 9 extra runs split collection cost from analytics
+  cost where it matters. Report the knob values in the paper.
+- **Measurements the protocol lists, now produced:**
+  - scaling reaction lag (Locust logs its own start and burst schedule in
+    `shape.json`; a Kubernetes API watch logs replica changes in
+    `replicas.log`; neither touches Prometheus)
+  - Locust CPU per 10 s (`load_cpu.csv`); runs above 70% of a core in the
+    measured window are dropped (`--max-load-cpu`)
+  - chrony offset on both machines per run (`clock.json`)
+  - memory.peak of monitoring and control pods (now in `runs.csv`)
+  - effective staleness (sample age + half the rate() window) and the number
+    of scaling actions, alongside the old staleness
+- **cAdvisor refresh check.** In the last 20 s of every warm-up the sweep reads
+  kubelet `/metrics/cadvisor` 7 times and records how often boutique container
+  timestamps change (`housekeeping.json`). `decision.txt` warns if any level
+  did not get the refresh period it asked for.
+- **The sweep no longer stops at the first error.** See section 4.
+- **`fake_results.py` has run-, cycle- and window-level noise**, so the block
+  bootstrap has variance to resample. Before, its CI was a single point.
+

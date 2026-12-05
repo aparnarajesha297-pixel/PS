@@ -5,7 +5,19 @@ computes utilisation against the pods' CPU limits, and scales toward TARGET_UTIL
 Each decision is logged as one JSON line to stdout (collected by run_sweep.sh)
 with the decision time and the timestamp of the newest sample it used, so
 decision staleness can be computed afterwards.
+
+Utilisation is computed over READY replicas, not spec.replicas: a replica that
+is still starting (or Pending) uses no CPU, and counting it would make
+utilisation look low and trigger a scale-down in the middle of a scale-up.
+
+Scale-up is immediate. Scale-down follows the stock HPA rule: the controller
+uses the highest recommendation of the last DOWNSCALE_STABILIZE_S seconds, and
+never scales down while ready < spec (a rollout is still in progress). The
+window is fixed in SECONDS, identical at every interval, so short intervals
+cannot win or lose violations through replica churn alone. At intervals at or
+above the window it holds only the current recommendation.
 """
+from collections import defaultdict, deque
 import json
 import math
 import os
@@ -20,6 +32,7 @@ INTERVAL = float(os.environ.get("INTERVAL", "10"))
 TARGET = float(os.environ.get("TARGET_UTIL", "0.6"))
 MIN_R = int(os.environ.get("MIN_REPLICAS", "1"))
 MAX_R = int(os.environ.get("MAX_REPLICAS", "6"))
+STABILIZE_S = float(os.environ.get("DOWNSCALE_STABILIZE_S", "60"))
 NS = os.environ.get("NAMESPACE", "boutique")
 # rate() needs at least two samples inside its window.
 WINDOW = max(4 * INTERVAL, 4.0)
@@ -43,6 +56,7 @@ def main():
     config.load_incluster_config()
     apps = client.AppsV1Api()
     prom = Prom(os.environ.get("PROM_URL", "http://prometheus.monitoring:9090"))
+    history = defaultdict(deque)  # deployment -> (decision time, recommendation)
 
     while True:
         t0 = time.time()
@@ -64,15 +78,30 @@ def main():
                 replicas = dep.spec.replicas or 1
                 if not limit:
                     continue
+                ready = (dep.status.ready_replicas or 0) if dep.status else 0
+                base = max(ready, 1)
                 used = sum(v for p, v in by_pod.items() if p.startswith(name + "-"))
-                util = used / (replicas * limit)
-                desired = min(MAX_R, max(MIN_R, math.ceil(replicas * util / TARGET)))
+                util = used / (base * limit)
+                rec = min(MAX_R, max(MIN_R, math.ceil(base * util / TARGET)))
+
+                h = history[name]
+                h.append((t0, rec))
+                while h and t0 - h[0][0] >= STABILIZE_S:
+                    h.popleft()
+                if rec >= replicas:
+                    desired = rec                                  # scale up at once
+                elif ready < replicas:
+                    desired = replicas                             # rollout in progress: hold
+                else:
+                    desired = min(replicas, max(r for _, r in h))  # stabilised scale-down
+
                 if desired != replicas:
                     apps.patch_namespaced_deployment_scale(
                         name, NS, {"spec": {"replicas": desired}})
                 print(json.dumps({
-                    "t": t0, "newest_sample_ts": newest_ts, "deployment": name,
-                    "util": round(util, 4), "replicas": replicas, "desired": desired,
+                    "t": t0, "newest_sample_ts": newest_ts, "window_s": int(WINDOW),
+                    "deployment": name, "util": round(util, 4), "ready": ready,
+                    "replicas": replicas, "rec": rec, "desired": desired,
                 }), flush=True)
         except Exception as e:  # keep the loop alive; log the failure
             print(json.dumps({"t": t0, "error": repr(e)}), file=sys.stderr, flush=True)

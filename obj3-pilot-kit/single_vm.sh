@@ -5,9 +5,9 @@
 #   bash single_vm.sh check      # 1 min: is this VM big enough?
 #   bash single_vm.sh install    # ~15 min: k3s, controller image, Locust
 #   bash single_vm.sh calibrate  # ~45 min: saturation + SLA target
-#   bash single_vm.sh sweep      # starts the 45 runs in tmux (~15 h)
-#   bash single_vm.sh status     # any time: finished runs / 45
-#   bash single_vm.sh analyse    # after 45/45: verdict + figures in report/
+#   bash single_vm.sh sweep      # starts the 54 runs in tmux (~18 h)
+#   bash single_vm.sh status     # any time: finished runs / plan total
+#   bash single_vm.sh analyse    # after all runs: verdict + figures in report/
 #
 # Limitation: the load generator shares this VM's CPU. If the VM has 6+ cores,
 # Locust is pinned to the last 2 cores to reduce the effect.
@@ -31,7 +31,8 @@ install() {
   sudo apt-get update -qq
   sudo apt-get install -y -qq curl unzip gettext-base docker.io python3-venv python3-pandas \
        python3-matplotlib tmux openssh-server chrony >/dev/null
-  curl -sfL https://get.k3s.io | sudo sh -
+  # No Traefik (it takes port 80 from frontend-external), no metrics-server (background scraping)
+  curl -sfL https://get.k3s.io | sudo INSTALL_K3S_EXEC="--disable traefik --disable metrics-server" sh -
   (cd "$KIT/controller" && sudo docker build -q -t obj3-controller:latest . \
      && sudo docker save obj3-controller:latest | sudo k3s ctr images import -)
   python3 -m venv ~/locust-venv && ~/locust-venv/bin/pip install -q locust==2.32.4
@@ -64,7 +65,9 @@ sweep() {
 }
 
 status() {
-  echo "finished runs: $(sudo sh -c "ls $KIT/results/*/done 2>/dev/null | wc -l") / 45"
+  total=$(( $(wc -l < "$KIT/scripts/plan.csv") - 1 ))
+  echo "finished runs: $(sudo sh -c "ls $KIT/results/*/done 2>/dev/null | wc -l") / $total" \
+       "  (failed, retried on rerun: $(sudo sh -c "ls $KIT/results/*/failed 2>/dev/null | wc -l"))"
   sudo tail -n 3 "$KIT/sweep.log" 2>/dev/null || true
 }
 

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+results/
+report/
+aws/obj3.env
+aws/obj3-key.pem
+aws/pilot_output*

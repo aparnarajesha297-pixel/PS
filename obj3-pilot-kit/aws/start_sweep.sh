@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the 45-run sweep inside tmux on the edge VM (about 15 hours).
+# Start the sweep (54 runs in the default plan) inside tmux on the edge VM (about 18 hours).
 # Your laptop can disconnect. Check progress with ./status.sh.
 set -euo pipefail
 cd "$(dirname "$0")"

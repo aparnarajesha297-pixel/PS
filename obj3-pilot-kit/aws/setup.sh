@@ -27,7 +27,9 @@ set -e
 apt-get update -qq
 apt-get install -y -qq unzip gettext-base chrony docker.io python3-pandas python3-matplotlib tmux >/dev/null
 rm -rf /root/obj3-pilot-kit && unzip -q /tmp/obj3-pilot-kit.zip -d /root
-curl -sfL https://get.k3s.io | sh -
+# Traefik would take host port 80 from frontend-external; metrics-server would scrape
+# the kubelet every 15 s in every condition, including the no-monitoring baseline.
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable traefik --disable metrics-server" sh -
 cd /root/obj3-pilot-kit/controller
 docker build -q -t obj3-controller:latest .
 docker save obj3-controller:latest | k3s ctr images import -
